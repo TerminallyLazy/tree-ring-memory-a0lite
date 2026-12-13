@@ -1,0 +1,654 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index adef4059f3ae8359671ba24f89bf2e54095af81d..cc4c3876bc97763cf5dd00d9b16e7275f191d35d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1690,7 +1690,7 @@ checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+ [[package]]
+ name = "tree-ring-memory-cli"
+-version = "0.15.14"
++version = "0.15.15"
+ dependencies = [
+  "chrono",
+  "clap",
+@@ -1709,7 +1709,7 @@ dependencies = [
+
+ [[package]]
+ name = "tree-ring-memory-core"
+-version = "0.15.14"
++version = "0.15.15"
+ dependencies = [
+  "chrono",
+  "libc",
+@@ -1725,7 +1725,7 @@ dependencies = [
+
+ [[package]]
+ name = "tree-ring-memory-sqlite"
+-version = "0.15.14"
++version = "0.15.15"
+ dependencies = [
+  "rusqlite",
+  "serde",
+diff --git a/Cargo.toml b/Cargo.toml
+index b0575cdcbd39ad9cd44831518047e34ff2a8d7b9..10ea07a9b453888ead0c0512a3ba45b9ac006067 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -7,7 +7,7 @@ members = [
+ resolver = "2"
+
+ [workspace.package]
+-version = "0.15.14"
++version = "0.15.15"
+ edition = "2021"
+ license = "MIT"
+ authors = ["TerminallyLazy"]
+diff --git a/crates/tree-ring-memory-cli/src/actions/integrations.rs b/crates/tree-ring-memory-cli/src/actions/integrations.rs
+index 39ba461fe977e482fd01895997b4210c677432aa..d70d90ccce1af1faea7ae10448674b191d029b08 100644
+--- a/crates/tree-ring-memory-cli/src/actions/integrations.rs
++++ b/crates/tree-ring-memory-cli/src/actions/integrations.rs
+@@ -306,6 +306,9 @@ pub fn activate(
+         .by_id(&request.harness_id)
+         .cloned()
+         .ok_or_else(|| format!("unknown harness adapter: {}", request.harness_id))?;
++    if request.harness_id == "a0lite" && !request.dry_run {
++        return Err(detection.next_step);
++    }
+     if request.dry_run {
+         return Ok(IntegrationLifecycleActionReport {
+             harness_id: detection.id,
+@@ -371,6 +374,9 @@ pub fn deactivate(
+     source_root: PathBuf,
+     memory_root: PathBuf,
+ ) -> Result<IntegrationLifecycleActionReport, String> {
++    if harness_id == "a0lite" {
++        return Err("Close A0 Lite and move only .tree-ring/activation/a0lite-plugin.json out of this checkout to withdraw the binding.".into());
++    }
+     let project = ActivationProject {
+         project_root: source_root,
+         memory_root: memory_root.clone(),
+diff --git a/crates/tree-ring-memory-cli/src/activation/adapters.rs b/crates/tree-ring-memory-cli/src/activation/adapters.rs
+index bf0f71d56834c9e6b65c52427984dbbe0a46d918..5af050ff2c2c442f184b7637b82ba5d4f489313c 100644
+--- a/crates/tree-ring-memory-cli/src/activation/adapters.rs
++++ b/crates/tree-ring-memory-cli/src/activation/adapters.rs
+@@ -390,10 +390,11 @@ struct DeclarativeAdapter {
+ enum AdapterSupport {
+     Maintained,
+     AgentZero,
++    PluginOnly,
+     Unsupported,
+ }
+
+-const ADAPTERS: [DeclarativeAdapter; 7] = [
++const ADAPTERS: [DeclarativeAdapter; 8] = [
+     DeclarativeAdapter {
+         id: "codex",
+         version: "4",
+@@ -437,6 +438,16 @@ const ADAPTERS: [DeclarativeAdapter; 7] = [
+         home_markers: &[],
+         support: AdapterSupport::AgentZero,
+     },
++    DeclarativeAdapter {
++        id: "a0lite",
++        version: "1",
++        display_name: "Agent Zero Lite",
++        command: "a0lite",
++        capability: AdapterCapability::NativePreflight,
++        markers: &[".a0lite"],
++        home_markers: &[],
++        support: AdapterSupport::PluginOnly,
++    },
+     DeclarativeAdapter {
+         id: "hermes",
+         version: "0",
+@@ -469,7 +480,7 @@ const ADAPTERS: [DeclarativeAdapter; 7] = [
+     },
+ ];
+
+-/// The four adapters with a maintained activation contract.
++/// The adapters with a maintained activation contract.
+ pub fn maintained_adapters() -> Vec<&'static dyn HarnessAdapter> {
+     ADAPTERS
+         .iter()
+@@ -630,6 +641,7 @@ impl HarnessAdapter for DeclarativeAdapter {
+
+         let state = match self.support {
+             AdapterSupport::Unsupported => ActivationState::Unsupported,
++            AdapterSupport::PluginOnly => ActivationState::NeedsPlugin,
+             AdapterSupport::AgentZero => match env.agent_zero_plugin_manifest() {
+                 Some(manifest) if manifest.is_compatible() => {
+                     ActivationState::ConfiguredAwaitingProof
+@@ -648,7 +660,13 @@ impl HarnessAdapter for DeclarativeAdapter {
+             id: self.id.to_string(),
+             name: self.display_name.to_string(),
+             capability: self.capability,
+-            executable_version: env.executable_version(self.command),
++            // A0 Lite routes command-line invocations to a running session;
++            // --version is not a passive probe. Never boot a host to scan it.
++            executable_version: if self.support == AdapterSupport::PluginOnly {
++                None
++            } else {
++                env.executable_version(self.command)
++            },
+             status,
+             state,
+             markers,
+@@ -697,6 +715,9 @@ fn next_step(support: AdapterSupport, state: ActivationState) -> &'static str {
+         (AdapterSupport::AgentZero, ActivationState::NeedsPlugin) => {
+             "Install or enable the compatible separate tree_ring_memory Agent Zero plugin."
+         }
++        (AdapterSupport::PluginOnly, _) => {
++            "Install the A0 Lite plugin and run tree-ring integrations enable-plugin --harness a0lite in this checkout."
++        }
+         (AdapterSupport::Unsupported, _) => {
+             "Author and register a native harness adapter before claiming Tree Ring activation."
+         }
+@@ -947,20 +968,25 @@ mod tests {
+     }
+
+     #[test]
+-    fn registry_has_exactly_four_maintained_adapters_and_three_explicitly_unsupported_ones() {
++    fn registry_has_five_maintained_adapters_and_three_explicitly_unsupported_ones() {
+         let maintained = maintained_adapters();
+-        assert_eq!(maintained.len(), 4);
++        assert_eq!(maintained.len(), 5);
+         assert_eq!(
+             maintained
+                 .iter()
+                 .map(|adapter| adapter.id())
+                 .collect::<Vec<_>>(),
+-            vec!["codex", "claude-code", "pi", "agent-zero"]
++            vec!["codex", "claude-code", "pi", "agent-zero", "a0lite"]
+         );
+         assert_eq!(adapter_version("codex"), Some("4"));
+         assert_eq!(adapter_version("claude-code"), Some("4"));
+         assert_eq!(adapter_version("pi"), Some("1"));
+         assert_eq!(adapter_version("agent-zero"), Some("1"));
++        assert_eq!(adapter_version("a0lite"), Some("1"));
++        assert!(plan_activation("a0lite", &project())
++            .unwrap()
++            .writes
++            .is_empty());
+         for id in ["hermes", "opencode", "goose"] {
+             assert_eq!(
+                 plan_activation(id, &project()).unwrap().state,
+@@ -973,7 +999,7 @@ mod tests {
+     fn maintained_hook_harnesses_advertise_native_preflight() {
+         let report = detect_adapters(&project(), &FakeEnvironment::default());
+
+-        for harness_id in ["codex", "claude-code", "pi", "agent-zero"] {
++        for harness_id in ["codex", "claude-code", "pi", "agent-zero", "a0lite"] {
+             assert_eq!(
+                 report.by_id(harness_id).unwrap().capability,
+                 AdapterCapability::NativePreflight,
+diff --git a/crates/tree-ring-memory-cli/src/activation/bridge.rs b/crates/tree-ring-memory-cli/src/activation/bridge.rs
+index 3cdaff624de1ccf743faaa532c0476472edbf5d4..9006d08466a5a0a2a1cff734246c17e9762de232 100644
+--- a/crates/tree-ring-memory-cli/src/activation/bridge.rs
++++ b/crates/tree-ring-memory-cli/src/activation/bridge.rs
+@@ -1616,12 +1616,12 @@ pub fn enable_plugin(root: &Path, harness: &str, dry_run: bool) -> Result<String
+         );
+     }
+     let (path, bytes, _) = plugin_record(harness, &manifest)?;
+-    let hook = if harness == "codex" {
+-        ".codex/hooks.json"
+-    } else {
+-        ".claude/settings.json"
++    let existing = match harness {
++        "codex" => fs.read_optional(Path::new(".codex/hooks.json"))?,
++        "claude-code" => fs.read_optional(Path::new(".claude/settings.json"))?,
++        _ => None,
+     };
+-    if let Some(contents) = fs.read_optional(Path::new(hook))? {
++    if let Some(contents) = existing {
+         if String::from_utf8_lossy(&contents).contains("Tree Ring Memory managed lifecycle") {
+             return Err("existing managed lifecycle hook needs review".into());
+         }
+@@ -1636,12 +1636,17 @@ pub fn enable_plugin(root: &Path, harness: &str, dry_run: bool) -> Result<String
+     Ok(path.display().to_string())
+ }
+
++const PLUGIN_HARNESSES: [&str; 3] = ["codex", "claude-code", "a0lite"];
++
+ fn plugin_record(
+     id: &str,
+     manifest: &ActivationManifest,
+ ) -> Result<(PathBuf, Vec<u8>, HarnessActivation), String> {
+-    if !matches!(id, "codex" | "claude-code") {
+-        return Err("plugin mode supports codex and claude-code only".into());
++    if !PLUGIN_HARNESSES.contains(&id) {
++        return Err(format!(
++            "plugin mode supports {} only",
++            PLUGIN_HARNESSES.join(", ")
++        ));
+     }
+     let (capability, version) = adapter_contract(id)?;
+     let path = format!(".tree-ring/activation/{id}-plugin.json");
+@@ -1670,8 +1675,13 @@ pub(crate) fn include_plugin_bindings(
+     fs: &ProjectFs,
+     manifest: &mut ActivationManifest,
+ ) -> Result<(), String> {
+-    for id in ["codex", "claude-code"] {
++    for id in PLUGIN_HARNESSES {
+         if manifest.harnesses.contains_key(id) {
++            if id == "a0lite" {
++                return Err(
++                    "a0lite requires a separate plugin binding, not a base manifest record".into(),
++                );
++            }
+             continue;
+         }
+         let (path, bytes, record) = plugin_record(id, manifest)?;
+diff --git a/crates/tree-ring-memory-cli/src/activation/manifest.rs b/crates/tree-ring-memory-cli/src/activation/manifest.rs
+index 2faa242f3013464f4f8247b60931e446f46811ba..709739456d106d2d049d97a176bfb78dace5053f 100644
+--- a/crates/tree-ring-memory-cli/src/activation/manifest.rs
++++ b/crates/tree-ring-memory-cli/src/activation/manifest.rs
+@@ -662,6 +662,7 @@ fn allowed_owned_file(harness_id: &str, path: &str) -> bool {
+             ".agents/skills/tree-ring-memory/SKILL.md" | ".pi/extensions/tree-ring-memory.ts"
+         ),
+         "agent-zero" => path == ".tree-ring/activation/agent-zero.json",
++        "a0lite" => path == ".tree-ring/activation/a0lite-plugin.json",
+         _ => false,
+     }
+ }
+diff --git a/crates/tree-ring-memory-cli/src/activation/preflight.rs b/crates/tree-ring-memory-cli/src/activation/preflight.rs
+index c8ddc49cde3c529463c0bb9959bb2e1191ff2db3..1b26f6d2f388ba979d86e7576e746764c6286e2a 100644
+--- a/crates/tree-ring-memory-cli/src/activation/preflight.rs
++++ b/crates/tree-ring-memory-cli/src/activation/preflight.rs
+@@ -110,6 +110,23 @@ impl PreflightRequest {
+         }
+     }
+
++    /// A0 Lite owns the chat ID. Neither the worker nor the workflow can be
++    /// overridden by the model's tool arguments.
++    pub fn a0lite(chat: &str) -> Result<Self, String> {
++        if chat.len() != 32 || !chat.bytes().all(|c| c.is_ascii_hexdigit()) {
++            return Err("invalid A0 Lite chat fingerprint".into());
++        }
++        let session = format!("a0lite-{chat}");
++        Ok(Self::lifecycle_hook(
++            "a0lite",
++            SessionIdentity {
++                agent_profile: "a0lite".into(),
++                workflow_id: session.clone(),
++                session_id: session,
++            },
++        ))
++    }
++
+     /// Constructs a request from a validated, harness-owned lifecycle event.
+     /// Callers must sanitize the vendor payload before crossing this boundary.
+     pub(crate) fn lifecycle_hook(harness_id: impl Into<String>, identity: SessionIdentity) -> Self {
+@@ -639,8 +656,10 @@ fn validate_request_contract(request: &PreflightRequest) -> Result<(), Activatio
+                 && request.identity.session_id.starts_with("claude-session-")
+         }
+         PreflightInputContract::LifecycleHook => {
+-            matches!(request.harness_id.as_str(), "codex" | "claude-code")
+-                && request.context_format == PreflightContextFormat::Json
++            matches!(
++                request.harness_id.as_str(),
++                "codex" | "claude-code" | "a0lite"
++            ) && request.context_format == PreflightContextFormat::Json
+         }
+     };
+     valid
+@@ -795,7 +814,8 @@ fn configured_identity_root(project: &ActivationProject) -> Result<&Path, Activa
+     }
+ }
+
+-pub(crate) fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
++/// Canonical checkout basename for session-scoped queries, before aliasing.
++pub fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
+     canonical_or_original(configured_identity_root(project)?)
+         .file_name()
+         .and_then(OsStr::to_str)
+@@ -837,6 +857,16 @@ fn safe_results(mut results: Vec<RecallResult>) -> Vec<RecallResult> {
+     results
+ }
+
++/// Use the startup safety and byte budget for tool results, without returning
++/// raw records or issuing another lifecycle receipt.
++pub fn task_context(results: Vec<RecallResult>) -> String {
++    let safe = safe_results(results);
++    if safe.is_empty() {
++        return "No safe matching memories.".into();
++    }
++    safe.iter().map(render_memory_line).collect()
++}
++
+ fn render_memory_line(result: &RecallResult) -> String {
+     let mut line = format!("- [{}] {}", result.memory.id, result.memory.summary);
+     if safe_source_reference(&result.memory.source.ref_) {
+diff --git a/crates/tree-ring-memory-cli/src/commands/mod.rs b/crates/tree-ring-memory-cli/src/commands/mod.rs
+index b5b701553f778dc92c375b3826897c75fdc9ad79..d293defc2740cfcdc60946550458a86d428688eb 100644
+--- a/crates/tree-ring-memory-cli/src/commands/mod.rs
++++ b/crates/tree-ring-memory-cli/src/commands/mod.rs
+@@ -1,2 +1,3 @@
++pub mod a0lite;
+ pub mod doctor;
+ pub mod scriptable;
+diff --git a/crates/tree-ring-memory-cli/src/harness_evidence.rs b/crates/tree-ring-memory-cli/src/harness_evidence.rs
+index 519b6dbdc29c2a7ba1c3f9eb946eb6c3ab3120f6..e0ebc6509a1c5355004c5d17a680bb7f3271bbaf 100644
+--- a/crates/tree-ring-memory-cli/src/harness_evidence.rs
++++ b/crates/tree-ring-memory-cli/src/harness_evidence.rs
+@@ -22,6 +22,7 @@ pub const CERTIFIED_HARNESS_IDS: &[&str] = &[
+     "goose",
+     "pi",
+     "agent-zero",
++    "a0lite",
+ ];
+
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -158,7 +159,11 @@ fn probe_record(
+             integration.state,
+             None,
+             [false, false],
+-            "not installed locally",
++            if integration.id == "a0lite" {
++                "A0 Lite is not launched during discovery; use the isolated plugin probe"
++            } else {
++                "not installed locally"
++            },
+         )
+     } else {
+         match manifest {
+diff --git a/crates/tree-ring-memory-cli/src/main.rs b/crates/tree-ring-memory-cli/src/main.rs
+index 51e9f47855c783a4ad214690f96172c69d525483..a8fabd30b5a7d7dfbdc5692fb471288165a44742 100644
+--- a/crates/tree-ring-memory-cli/src/main.rs
++++ b/crates/tree-ring-memory-cli/src/main.rs
+@@ -433,7 +433,7 @@ enum IntegrationCommand {
+         verbose: bool,
+     },
+     #[command(
+-        about = "bind an installed Codex or Claude plugin without modifying project instructions"
++        about = "bind an installed Codex, Claude or A0 Lite plugin without modifying project instructions"
+     )]
+     EnablePlugin {
+         #[arg(long)]
+@@ -804,6 +804,9 @@ fn run(cli: Cli) -> Result<(), String> {
+             return Err("lifecycle hook stdin exceeds 1 MiB".to_string());
+         }
+         let project = activation::adapters::ActivationProject::from_memory_root(cli.root.clone())?;
++        if harness == "a0lite" {
++            return commands::a0lite::run(&project, &input);
++        }
+         let request = activation::parse_lifecycle_hook(&project, harness, &input)?;
+         // Inherited hooks also run in linked worktrees that have never opted in.
+         // Validate the request and local path first; only an absent root may skip.
+@@ -1471,7 +1474,8 @@ fn plan_init(
+         .report
+         .integrations
+         .iter()
+-        .filter(|integration| integration.is_candidate())
++        // A0 Lite has no project-owned hook; only enable-plugin may bind it.
++        .filter(|integration| integration.is_candidate() && integration.id != "a0lite")
+         .cloned()
+         .collect::<Vec<_>>();
+     // Agent Zero never trusts a generic project marker, but init must still
+@@ -1646,7 +1650,12 @@ fn ensure_manifest_preflight_ready(
+     verified_agent_zero_plugin: bool,
+ ) -> Result<(), String> {
+     let activation = manifest.harnesses.get(harness_id).ok_or_else(|| {
+-        "harness has no activation record; run `tree-ring init` first".to_string()
++        if harness_id == "a0lite" {
++            "no A0 Lite binding; run `tree-ring integrations enable-plugin --harness a0lite`"
++                .to_string()
++        } else {
++            "harness has no activation record; run `tree-ring init` first".to_string()
++        }
+     })?;
+     let normally_eligible = matches!(
+         activation.state,
+diff --git a/crates/tree-ring-memory-cli/tests/harness_activation_acceptance.rs b/crates/tree-ring-memory-cli/tests/harness_activation_acceptance.rs
+index b291505f0f3affed59ee6faa1f4eabc67f4bdce3..e9c3b1bc4d73f8267477cd39d5494cfea2340b84 100644
+--- a/crates/tree-ring-memory-cli/tests/harness_activation_acceptance.rs
++++ b/crates/tree-ring-memory-cli/tests/harness_activation_acceptance.rs
+@@ -1857,3 +1857,108 @@ fn assert_success(context: &str, output: &Output) {
+         String::from_utf8_lossy(&output.stderr)
+     );
+ }
++
++#[test]
++fn a0lite_requires_opt_in_and_uses_scoped_receipts_and_strict_capture() {
++    let temp = tempdir().unwrap();
++    let project = temp.path().join("Lite Workspace");
++    fs::create_dir_all(project.join(".a0lite")).unwrap();
++    let run = |args: &[&str], input: Value| {
++        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tree-ring"));
++        cmd.current_dir(&project)
++            .arg("--json")
++            .args(args)
++            .env("HOME", temp.path())
++            .env("PATH", "/usr/bin:/bin");
++        hook_output(cmd, &input)
++    };
++    let cli = |args: &[&str]| {
++        let output = run(args, json!({}));
++        assert_success("CLI", &output);
++        output_json("CLI", &output)
++    };
++    let hook = |event: Value| {
++        run(
++            &[
++                "integrations",
++                "hook",
++                "--harness",
++                "a0lite",
++                "--input-json-stdin",
++            ],
++            json!({"chat":"0123456789abcdef0123456789abcdef","event":event}),
++        )
++    };
++    let start = || hook(json!({"type":"SessionStart"}));
++    let absent = start();
++    assert_success("absent", &absent);
++    assert!(absent.stdout.is_empty() && !project.join(".tree-ring").exists());
++    cli(&["init"]);
++    let store = project.join(".tree-ring");
++    let manifest = fs::read(store.join("activation.json")).unwrap();
++    assert_status_state(&cli(&["doctor"]), "a0lite", "needs-plugin");
++    let binding = store.join("activation/a0lite-plugin.json");
++    cli(&[
++        "integrations",
++        "enable-plugin",
++        "--harness",
++        "a0lite",
++        "--dry-run",
++    ]);
++    assert!(!binding.exists());
++    assert!(!start().status.success());
++    for _ in 0..2 {
++        cli(&["integrations", "enable-plugin", "--harness", "a0lite"]);
++    }
++    assert_eq!(manifest, fs::read(store.join("activation.json")).unwrap());
++    assert_status_state(&cli(&["doctor"]), "a0lite", "configured-awaiting-proof");
++    assert!(!hook(json!({"type":"SessionStart", "prompt":"ignored"}))
++        .status
++        .success());
++    let brief = output_json("start", &start());
++    assert_eq!(brief["state"], "active");
++    assert_eq!(brief["receipt"]["harness_id"], "a0lite");
++    assert_eq!(brief["receipt"]["result_count"], 0);
++    let capture = json!({"type":"Capture", "slot":1, "checkpoint":"345ed215-2bd1-4fda-98cb-7136e09e69ca",
++        "event_type":"decision", "summary":"Orchard uses blue widgets."});
++    for (field, invalid) in [
++        ("slot", json!(4)),
++        ("agent_profile", json!("codex")),
++        ("summary", json!("private diagnosis")),
++        ("summary", json!("multi\nline")),
++        ("event_type", json!("heartwood")),
++    ] {
++        let mut bad = capture.clone();
++        bad[field] = invalid;
++        assert!(!hook(bad).status.success(), "accepted {field}");
++    }
++    assert_eq!(
++        output_json("capture", &hook(capture.clone()))["created"],
++        true
++    );
++    assert_eq!(
++        output_json("retry", &hook(capture.clone()))["created"],
++        false
++    );
++    let query = || hook(json!({"type":"Recall", "query":"orchard"}));
++    let result = output_json("recall", &query());
++    assert!(result["context"]
++        .as_str()
++        .unwrap()
++        .contains("Orchard uses blue widgets"));
++    let status = cli(&["doctor"]);
++    assert_status_state(&status, "a0lite", "active");
++    assert_eq!(status["live_captures"], 1);
++    assert_eq!(
++        record_by_id(&status["integrations"], "a0lite")["last_recall_result_count"],
++        0
++    );
++    assert!(!receipt_documents(&store)
++        .values()
++        .any(|s| s.contains("Orchard")));
++    fs::write(&binding, b"{}").unwrap();
++    assert!(!start().status.success() && !query().status.success());
++    fs::remove_file(binding).unwrap();
++    assert!(!hook(capture).status.success());
++    assert_status_state(&cli(&["doctor"]), "a0lite", "needs-plugin");
++}
+diff --git a/crates/tree-ring-memory-cli/src/commands/a0lite.rs b/crates/tree-ring-memory-cli/src/commands/a0lite.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..567edbbb9b648037d318d174eca1884e5575d07a
+--- /dev/null
++++ b/crates/tree-ring-memory-cli/src/commands/a0lite.rs
+@@ -0,0 +1,136 @@
++//! A0 Lite owns the chat and checkpoint; only typed, bounded tool inputs cross stdin.
++use crate::actions::{
++    recall::task_recall,
++    remember::{capture, CaptureRequest},
++};
++use serde::Deserialize;
++use serde_json::json;
++use tree_ring_memory_cli::activation::{
++    self, adapters::ActivationProject, preflight, PreflightRequest,
++};
++use tree_ring_memory_core::SensitivityGuard;
++use tree_ring_memory_sqlite::{SQLiteMemoryStore, WriteContext};
++use uuid::Uuid;
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Request {
++    chat: String,
++    event: Event,
++}
++
++#[derive(Deserialize)]
++#[serde(tag = "type", deny_unknown_fields)]
++enum Event {
++    SessionStart {},
++    Recall {
++        query: String,
++    },
++    Capture {
++        checkpoint: String,
++        slot: u8,
++        summary: String,
++        event_type: String,
++    },
++}
++
++pub(crate) fn run(project: &ActivationProject, input: &str) -> Result<(), String> {
++    let request: Request = serde_json::from_str(input).map_err(|_| "invalid A0 Lite hook input")?;
++    let start = PreflightRequest::a0lite(&request.chat)?;
++    let root = &project.memory_root;
++    if activation::bridge::lifecycle_memory_root_absent(project)? {
++        if matches!(request.event, Event::SessionStart {}) {
++            return Ok(());
++        }
++        return Err("missing project store".into());
++    }
++    let manifest = activation::manifest::runtime_manifest(root)?;
++    if manifest.project_root_fingerprint != preflight::project_fingerprint(&project.project_root) {
++        return Err("store belongs to a different checkout".into());
++    }
++    crate::ensure_manifest_preflight_ready(&manifest, "a0lite", false)?;
++    let db = root.join("memory.sqlite");
++    if db.is_symlink() || !db.is_file() {
++        return Err("invalid project database".into());
++    }
++    let name = preflight::project_scope_name(project).map_err(|e| e.to_string())?;
++    let identity = &start.identity;
++    match request.event {
++        Event::SessionStart {} => {
++            let store = SQLiteMemoryStore::open_read_only(db).map_err(|e| e.to_string())?;
++            let response = activation::run_preflight(&store, project, &manifest, start)
++                .map_err(|e| e.to_string())?;
++            println!(
++                "{}",
++                preflight::render_json_context(&response).map_err(|e| e.to_string())?
++            );
++        }
++        Event::Recall { query } => {
++            if query.len() > 256
++                || query.chars().any(char::is_control)
++                || SensitivityGuard::default().inspect(&query).sensitivity != "normal"
++            {
++                return Err("use a short, safe search phrase".into());
++            }
++            let store = SQLiteMemoryStore::open_read_only(db).map_err(|e| e.to_string())?;
++            let result = task_recall(
++                &store,
++                &query,
++                &name,
++                &identity.agent_profile,
++                &identity.workflow_id,
++                &identity.session_id,
++                8,
++            )?;
++            println!(
++                "{}",
++                json!({"context":preflight::task_context(result.results)})
++            );
++        }
++        Event::Capture {
++            checkpoint,
++            slot,
++            summary,
++            event_type,
++        } => {
++            let checkpoint = Uuid::parse_str(&checkpoint).map_err(|_| "invalid checkpoint")?;
++            if !(1..=3).contains(&slot)
++                || summary.len() > 512
++                || summary.trim().is_empty()
++                || summary.chars().any(char::is_control)
++            {
++                return Err("invalid A0 Lite capture candidate".into());
++            }
++            let ring = match event_type.as_str() {
++                "warning" => "scar",
++                "seed" => "seed",
++                _ => "cambium",
++            };
++            let context =
++                WriteContext::new(Some(identity.agent_profile.clone()), None, "a0lite:capture")
++                    .map_err(|e| e.to_string())?;
++            let mut store =
++                SQLiteMemoryStore::open_with_context(db, context).map_err(|e| e.to_string())?;
++            let report = capture(
++                &mut store,
++                CaptureRequest {
++                    summary,
++                    event_type,
++                    ring: ring.into(),
++                    project: activation::project_alias(&name),
++                    agent_profile: identity.agent_profile.clone(),
++                    workflow_id: identity.workflow_id.clone(),
++                    session_id: identity.session_id.clone(),
++                    operation_id: format!("auto-{checkpoint}-{slot}"),
++                    source_ref: format!("agent-checkpoint:{checkpoint}"),
++                    tags: vec![],
++                },
++            )?;
++            println!(
++                "{}",
++                json!({"id":report.memory.id, "created":report.created})
++            );
++        }
++    }
++    Ok(())
++}

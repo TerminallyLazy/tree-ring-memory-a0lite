@@ -1,0 +1,7 @@
+{
+  "name": "terminallylazy/tree_ring_memory",
+  "title": "Tree Ring Memory",
+  "description": "Scoped startup recall, focused search and durable capture in opted-in projects. /tree-ring status",
+  "version": "0.1.0",
+  "a0lite": ">=0.10.1,<1"
+}
