@@ -178,11 +178,16 @@ and `failed` as their exact non-active outcomes. Never say Hermes or another
 unverified runtime is active.
 
 In A0 Lite, use the native `tree_ring_recall` and `tree_ring_capture` tools
-when offered. They route to the trusted checkout with the A0 Lite identity,
-not the selected provider's identity. Check `/tree-ring status` for proof.
-Opt-in with `/tree-ring enable` requires user approval; do not initialize a
-store or enable memory merely because this skill is listed. The offline build
-carries its own CLI; do not replace it with a different version from PATH.
+when offered. The bundled plugin recalls private A0 Lite global defaults first,
+then a separate memory for the current trusted project, automatically. Unbound
+projects use private A0 Lite storage. Project decisions override preferences;
+project sources remain authoritative. Capture is project-only. Only the user
+may enter `/tree-ring prefer <safe preference>` interactively for all projects;
+never promote project content or write directly to the private store. Check
+`/tree-ring status` for separate receipts. Switching to a checkout's initialized
+store with `/tree-ring enable` requires user approval. Never grant trust or
+initialize home just because this skill is listed. Use the bundled CLI and A0 Lite identity, not the selected
+provider's identity.
 
 If publication durability becomes indeterminate, do not delete or rewrite the
 published path. Preserve disk material, keep changed harnesses marked

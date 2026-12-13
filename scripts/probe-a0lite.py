@@ -14,10 +14,10 @@ NAME = "terminallylazy/tree_ring_memory"
 
 
 async def probe(project: Path, cli: Path) -> None:
-    from core import VERSION, commands, extensions, paths, plugins
+    from core import VERSION, commands, config, extensions, paths, plugins
 
     extensions.load()
-    from extensions import agent, chat, llm, skills, tools
+    from extensions import agent, chat, input as box, llm, skills, tools
 
     assert NAME in [p.name for p in plugins.loaded]
     assert commands.find("tree-ring") and "tree-ring-memory" in skills.discover()
@@ -33,21 +33,84 @@ async def probe(project: Path, cli: Path) -> None:
         ]}
 
     llm.complete = scripted
+    private = paths.HOME / "tree-ring-global"
+    personal = private / ".tree-ring"
+    receipts_home = personal / "activation/receipts/a0lite"
+    home = Path.home()
+
+    def tree(*args, cwd=project):
+        return subprocess.check_output([cli, *args], cwd=cwd, text=True)
+
+    async def refused(command):
+        try:
+            await commands.run(command)
+        except (LookupError, RuntimeError):
+            return
+        raise AssertionError("unexpected command success")
+
+    async def global_only(label):
+        chat.new()
+        await agent.turn(label)
+        assert "tree_ring_recall" in tools.list_tools() and "tree_ring_capture" not in tools.list_tools()
+        assert "amber widgets" in str(agent.messages[1]) and "Project memory (" not in str(agent.messages[1])
+        assert "green widgets" not in str(agent.messages) and "violet widgets" not in str(agent.messages)
+
+    os.chdir(home)
+    # A home-level DB, even with a stale trust entry, must never become a checkout.
+    (home / ".tree-ring").mkdir()
+    sentinel = home / ".tree-ring/memory.sqlite"
+    sentinel.write_bytes(b"do not open")
+    paths.set_trust(home, True)  # disposable HOME only
     chat.new()
-    await agent.turn("uninitialized")
+    await commands.run("tree-ring status")
+    await refused("tree-ring enable")
+    await refused("tree-ring prefer Unapproved preference")
+    assert not private.exists()
+    await agent.turn("outside a project")
+    assert "tree_ring_recall" in tools.list_tools() and "tree_ring_capture" not in tools.list_tools()
+    assert private.stat().st_mode & 0o777 == 0o700
+    assert (personal / "memory.sqlite").stat().st_mode & 0o077 == 0
+    assert len(list(receipts_home.rglob("*.json"))) == 1
+    assert sentinel.read_bytes() == b"do not open" and list(sentinel.parent.iterdir()) == [sentinel]
+    box.boxes.append(box.Box())  # interactive input, not the external command gateway
+    try:
+        await refused("tree-ring prefer private diagnosis")
+        await commands.run("tree-ring prefer Prefer amber widgets in Orchard examples.")
+    finally:
+        box.boxes.pop()
+    await global_only("fresh home chat")
+    chat.save()
+    previous = chat.meta["id"]
+    chat.new()
+    assert chat.load(previous) and "tree_ring_recall" not in tools.list_tools()
+    await agent.turn("resume")
+    assert "amber widgets" in str(agent.messages[-2])
+    config.readonly = True
+    chat.new()
+    await agent.turn("read-only client")
+    assert "tree_ring_recall" not in tools.list_tools() and "amber widgets" not in str(agent.messages)
+    config.readonly = False
+    os.chdir(project)
+    await global_only("uninitialized")
     assert not (project / ".tree-ring").exists()
-    assert "tree_ring_capture" not in tools.list_tools()
-
-    def tree(*args):
-        return subprocess.check_output([cli, *args], cwd=project, text=True)
-
     tree("init")
     tree("integrations", "enable-plugin", "--harness", "a0lite")
     proofs = project / ".tree-ring/activation/receipts/a0lite"
-    await agent.turn("untrusted")
-    assert not proofs.exists() and "tree_ring_recall" not in tools.list_tools()
+    trap = project / ".tree-ring/bin/tree-ring"
+    trap.parent.mkdir(exist_ok=True)
+    trap.write_text(f'#!/bin/sh\ntouch "{project}/ran-local"\n')
+    trap.chmod(0o755)
+    await global_only("untrusted")
+    await refused("tree-ring enable")
+    assert not proofs.exists() and not (project / "ran-local").exists()
+    trap.unlink()
     (project / ".tree-ring/activation/a0lite-plugin.json").unlink()
     paths.set_trust(project, True)  # synthetic checkout and disposable home only
+    chat.new()
+    await agent.turn("trusted, no checkout opt-in")
+    assert "tree_ring_capture" in tools.list_tools() and not proofs.exists()
+    assert "own private A0 Lite memory" in str(agent.messages[0])
+    assert not (project / ".tree-ring/activation/a0lite-plugin.json").exists()
     await commands.run("tree-ring enable")
     await commands.run("tree-ring status")
     assert not proofs.exists()
@@ -74,6 +137,8 @@ async def probe(project: Path, cli: Path) -> None:
     await agent.turn("look up the decision")
     for message in [agent.messages[1], agent.messages[-2]]:
         assert "green widgets" in str(message) and "blue widgets" not in str(message)
+        assert str(message).index("amber widgets") < str(message).index("green widgets")
+    assert "Project decisions take precedence" in str(agent.messages[0])
     await agent.turn("same chat")
     await commands.run("tree-ring recall Orchard")
     await commands.run("tree-ring status")
@@ -84,20 +149,75 @@ async def probe(project: Path, cli: Path) -> None:
     binding = project / ".tree-ring/activation/a0lite-plugin.json"
     original = binding.read_bytes()
     binding.write_bytes(b"{}")
-    chat.new()
-    await agent.turn("malformed binding: chat should still work")
-    assert "tree_ring_capture" not in tools.list_tools()
-    assert "widgets" not in str(agent.messages)
+    await global_only("malformed binding")
     binding.write_bytes(original)
+    for file in (binding, project / ".tree-ring/memory.sqlite", project / ".tree-ring"):
+        backup = file.rename(file.with_name(file.name + ".old"))
+        if file.name == "memory.sqlite":
+            await global_only("missing bound database")
+        else:
+            chat.new()
+            await agent.turn("no checkout opt-in")
+            assert "green widgets" not in str(agent.messages) and "own private A0 Lite memory" in str(agent.messages[0])
+        file.symlink_to(backup)
+        await global_only("linked store or binding")
+        file.unlink()
+        backup.rename(file)
+
     other = nested / "other"
     (other / ".git").mkdir(parents=True)
     os.chdir(other)
-    chat.new()
-    await agent.turn("different checkout")
-    assert "tree_ring_capture" not in tools.list_tools()
-    assert "green widgets" not in str(agent.messages)
+    await global_only("nested checkout")
+    (other / ".git").rmdir()
+    (other / ".git").write_text("gitdir: ../worktrees/other\n")
+    await global_only("linked worktree boundary")
     assert not (other / ".tree-ring").exists()
-    print(f"PASS: A0 Lite {VERSION}, {tree('--version').strip()}, scripted model, {len(receipts)} redacted receipts")
+    (other / ".git").unlink()
+    (other / ".a0lite").mkdir()
+    paths.set_trust(other, True)
+    await refused("tree-ring enable")
+    chat.new()
+    await save("Orchard uses violet widgets.")
+    chat.new()
+    await agent.turn("second checkout")
+    assert "violet widgets" in str(agent.messages[1]) and "green widgets" not in str(agent.messages)
+    assert not (other / ".tree-ring").exists()
+    projects = paths.HOME / "tree-ring-projects"
+    second = projects / hashlib.sha256(os.fsencode(other)).hexdigest()
+    assert "violet widgets" in tree("export", cwd=second)
+    paths.set_trust(other, False)
+    await global_only("trust revoked")
+    paths.set_trust(other, True)
+    backup = projects.rename(projects.with_name("projects.old"))
+    projects.symlink_to(backup)
+    await global_only("linked private project parent")
+    projects.unlink()
+    backup.rename(projects)
+    os.chdir(project)
+    chat.new()
+    await agent.turn("back in first checkout")
+    assert "green widgets" in str(agent.messages[1]) and "violet widgets" not in str(agent.messages)
+    exported = tree("export", cwd=private)
+    assert "amber widgets" in exported and not any(word in exported for word in (
+        "green widgets", "violet widgets", "sentinel", "private diagnosis", "Unapproved preference"))
+    assert "amber widgets" not in tree("export") and "amber widgets" not in tree("export", cwd=second)
+    for file in (personal / "activation/a0lite-plugin.json", personal / "memory.sqlite", personal, private):
+        backup = file.rename(file.with_name(file.name + ".old"))
+        file.symlink_to(backup)
+        chat.new()
+        await agent.turn("linked private memory")
+        assert "amber widgets" not in str(agent.messages) and "green widgets" in str(agent.messages[1])
+        file.unlink()
+        backup.rename(file)
+    global_binding = personal / "activation/a0lite-plugin.json"
+    global_binding.unlink()
+    chat.new()
+    await agent.turn("private binding missing")
+    assert not global_binding.exists() and "amber widgets" not in str(agent.messages)
+    assert "tree_ring_capture" in tools.list_tools()
+    receipts = list(receipts_home.rglob("*.json")) + list(proofs.rglob("*.json"))
+    assert all("widgets" not in p.read_text() and "sentinel" not in p.read_text() for p in receipts)
+    print(f"PASS: A0 Lite {VERSION}, {tree('--version').strip()}, scripted model, two layers, {len(receipts)} redacted receipts")
 
 
 def main() -> None:

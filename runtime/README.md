@@ -39,8 +39,9 @@ python3 scripts/package-a0lite.py
 
 The resulting offline ZIP is in `$work/source/dist` and the executable is
 `$work/source/target/a0lite/release/tree-ring`. Install the ZIP using the
-[plugin instructions](../README.md) or place the executable in the trusted
-project's `.tree-ring/bin/` for a GitHub install without a bundled runtime.
+[plugin instructions](../README.md). Private global and per-project stores
+require a matching bundled CLI. A trusted checkout with an explicit binding
+can also use `.tree-ring/bin/tree-ring` when no bundled runtime is available.
 Build on the target OS and CPU. Independent compilers and linkers can produce
 different executable hashes.
 
@@ -55,5 +56,6 @@ app="$HOME/.a0lite/app"
 ```
 
 The probe unpacks the ZIP in an isolated home and runs real A0 Lite turns
-with scripted model replies. It checks trust, startup receipts, cross-chat
-recall, correction, isolation and disablement. No live provider is used.
+with scripted model replies. It checks global preferences, private project
+memory, checkout opt-in, startup receipts, trust, cross-chat recall, correction,
+isolation and disablement. No live provider is used.
