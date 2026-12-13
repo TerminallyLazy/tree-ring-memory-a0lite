@@ -5,9 +5,9 @@ records its digest. No provider packages or changes to A0 Lite are needed.
 
 The Rust changes in `a0lite.patch` are relative to the public
 [Tree Ring Memory v0.15.14 commit](https://github.com/TerminallyLazy/Tree-Ring-Memory/tree/e1811b4093456e8db09df31e78390e8189046d44).
-The patched build identifies itself as `0.15.15`. This is a plugin build,
+The patched build identifies itself as `0.15.16`. This is a plugin build,
 not a claim that a separate upstream CLI release has been published. The
-patch includes the adapter, validated event dispatch and acceptance tests.
+patch includes the adapter, shared lifecycle engine, validated event dispatch and acceptance tests.
 
 ## Build for this machine
 
@@ -32,7 +32,7 @@ cp "$plugin/extensions/tree_ring.py" extensions/
 cp "$plugin/skills/tree-ring-memory/SKILL.md" skills/tree-ring-memory/
 cp "$plugin/README.md" docs/integrations/a0lite.md
 cp "$plugin/runtime/package-a0lite.py" scripts/
-cargo test -p tree-ring-memory-cli --locked --test harness_activation_acceptance
+cargo test --workspace --locked
 python3 scripts/package-a0lite.py
 (cd dist && shasum -a 256 -c *.zip.sha256)
 ```
@@ -58,4 +58,4 @@ app="$HOME/.a0lite/app"
 The probe unpacks the ZIP in an isolated home and runs real A0 Lite turns
 with scripted model replies. It checks global preferences, private project
 memory, checkout opt-in, startup receipts, trust, cross-chat recall, correction,
-isolation and disablement. No live provider is used.
+isolation, daily lifecycle and disablement. No live provider is used.

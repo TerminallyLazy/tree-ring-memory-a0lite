@@ -1,7 +1,7 @@
 {
   "name": "terminallylazy/tree_ring_memory",
   "title": "Tree Ring Memory",
-  "description": "Global preferences and automatic memory for trusted projects. /tree-ring status",
-  "version": "0.2.0",
+  "description": "Global preferences and self-maintaining project memory. /tree-ring status",
+  "version": "0.3.0",
   "a0lite": ">=0.10.1,<1"
 }

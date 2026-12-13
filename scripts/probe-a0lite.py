@@ -114,6 +114,25 @@ async def probe(project: Path, cli: Path) -> None:
     await commands.run("tree-ring enable")
     await commands.run("tree-ring status")
     assert not proofs.exists()
+    # Backdate two synthetic rows via the portable import contract. No clock
+    # changes or direct writes to SQLite, and no automatic pass until startup.
+    os.environ["TREE_RING_AUTO_MAINTAIN"] = "0"
+    for event in ("lesson", "temporary"):
+        tree("remember", f"Orchard {event} fixture.", "--event-type", event,
+             "--scope", "agent", "--agent-profile", "a0lite")
+    del os.environ["TREE_RING_AUTO_MAINTAIN"]
+    records = [json.loads(line) for line in tree("export").splitlines()]
+    for row in records[1:]:
+        note = row["memory"]
+        note["created_at"] = "2020-01-01T12:00:00Z"
+        if note["event_type"] == "temporary":
+            assert note["retention"] == "ephemeral" and note["expires_at"]
+            note["expires_at"] = "2020-01-08T12:00:00Z"
+    fixture = project / "old-notes.jsonl"
+    fixture.write_text("".join(json.dumps(row) + "\n" for row in records))
+    tree("import", str(fixture), "--replace-existing")
+    pending = json.loads(tree("--json", "lifecycle"))
+    assert pending["inner"] == pending["summaries"] == pending["deleted"] == 1, pending
     nested = project / "src"
     nested.mkdir()
     os.chdir(nested)
@@ -127,6 +146,10 @@ async def probe(project: Path, cli: Path) -> None:
 
     chat.new()
     old = await save("Orchard uses blue widgets.")
+    persisted = [json.loads(line)["memory"] for line in tree("export").splitlines()[1:]]
+    assert not any(e["event_type"] == "temporary" for e in persisted)
+    assert {e["event_type"] for e in persisted if e["ring"] == "inner"} == {"lesson", "summary"}
+    print("PASS: host lifecycle aged, consolidated and removed only the expired temporary fixture")
     chat.new()
     new = await save("Orchard uses green widgets.")
     assert "blue widgets" in str(agent.messages[1])

@@ -1,7 +1,7 @@
 # Tree Ring Memory for Agent Zero Lite
 
 This native plugin targets [A0 Lite](https://github.com/agent0ai/a0lite) 0.10.1
-and the Tree Ring CLI with the `a0lite` adapter (0.15.15 in this build).
+and the Tree Ring CLI with the `a0lite` adapter (0.15.16 in this build).
 It is independent of Agent Zero's `tree_ring_memory` plugin, Codex hooks and
 your selected model provider. No MCP server, Python packages or background
 recorder are required.
@@ -87,6 +87,33 @@ folder has no `AGENTS.md` or `.a0lite`, an empty `.a0lite/` there lets A0 Lite
 ask. Home, A0 Lite state and untrusted checkouts have no project capture.
 An unbound checkout database is left alone. An invalid explicit binding
 blocks project memory rather than redirecting a write.
+
+## Daily maintenance (plugin 0.3.0, bundled CLI 0.15.16)
+
+After successful startup recall the plugin checks each active layer independently,
+including on the next turn if a chat crosses UTC midnight. `/tree-ring status`
+shows the last daily counts separately from recall. No server, additional model
+call or background recorder runs. Inactive stores catch up on the next active day.
+
+- New decisions, lessons, corrections and preferences start in **cambium**.
+  Eligible sources move to **outer** after seven days, then **inner** after
+  four complete UTC weeks following their creation week. Weekly indexes link
+  to the original records; they never replace the sources or duplicate claims.
+- Warnings stay in **scar** and open ideas in **seed**. **Heartwood** still
+  requires review. Ordinary memories do not acquire an expiry. Pinned, durable,
+  sensitive, redacted, superseded or review-required records are left alone.
+- For an explicitly short-lived project note the capture tool accepts
+  `event_type: temporary` (seven days). Only expired temporary retention
+  (`ephemeral` or `forget_after_date` with a valid expiry) qualifies for
+  automatic deletion. Global preferences never receive this automatic TTL.
+
+The host submits no memory content to maintenance. Rust only touches the
+`a0lite` agent partition for that store's project alias. It never copies
+project records to global memory or operates on another worker's memories.
+Read-only hosts and coordinated stores skip automatic maintenance. Failures
+are reported separately and retried without disabling recall. To pause daily
+maintenance, start A0 Lite with `TREE_RING_AUTO_MAINTAIN=0`. Basic recall
+on a 0.15.15 checkout runtime does not imply maintenance support.
 
 ## Optional: use an existing checkout store instead
 

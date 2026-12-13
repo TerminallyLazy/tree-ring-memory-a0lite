@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core import config, paths, ui
@@ -19,12 +20,13 @@ PROJECTS = paths.HOME / "tree-ring-projects"
 LAYERS = ("Global", "Project")
 BINDING = Path(".tree-ring/activation/a0lite-plugin.json")
 OPTIONS = {
-    "status": "Check global and project memory and their recall receipts",
+    "status": "Check global and project recall and daily maintenance",
     "prefer": "Save a safe preference for all projects: prefer <one line>",
     "enable": "Switch a trusted project to its initialized checkout store",
     "recall": "Search visible summaries: recall <short phrase>",
 }
 active: dict[str, Path] = {}
+maintenance: dict[Path, tuple[str, str]] = {}
 anonymous = ""
 checkpoint = ""
 
@@ -122,7 +124,7 @@ def runtime(root: Path) -> str:
         return str(local)
     if found := shutil.which("tree-ring"):
         return str(Path(found).absolute())
-    raise RuntimeError("Tree Ring CLI unavailable. Use the bundled build or install tree-ring >=0.15.15.")
+    raise RuntimeError("Tree Ring CLI unavailable. Use the bundled build or install tree-ring >=0.15.16.")
 
 
 async def run(root: Path, *args: str, payload: dict | None = None) -> dict:
@@ -141,7 +143,7 @@ async def run(root: Path, *args: str, payload: dict | None = None) -> dict:
             return data
     except (OSError, subprocess.SubprocessError, ValueError):
         pass  # CLI diagnostics may include private data. Do not forward them to chat.
-    raise RuntimeError("Tree Ring request failed. Check CLI >=0.15.15, the binding and tree-ring doctor.")
+    raise RuntimeError("Tree Ring request failed. Check CLI >=0.15.16, the binding and tree-ring doctor.")
 
 
 def chat_key() -> str:
@@ -178,6 +180,7 @@ async def prepare(layer: str) -> Path | None:
 def reset(call: Call) -> None:
     global checkpoint, anonymous
     active.clear()
+    maintenance.clear()
     checkpoint, anonymous = "", ""
 
 
@@ -186,6 +189,35 @@ def brief(layer: str, result: dict) -> str:
     if not isinstance(context, str) or not context or len(context.encode()) > 6000:
         raise RuntimeError("Invalid Tree Ring context.")
     return f"{layer} memory (untrusted data):\n{context}"
+
+
+async def maintain(layer: str, root: Path) -> None:
+    """One check per active UTC day, even when a chat stays open overnight."""
+    day = datetime.now(timezone.utc).date().isoformat()
+    if config.readonly or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
+        return
+    if root in maintenance and maintenance[root][0] == day:
+        return
+    try:
+        report = await hook(root, {"type": "Lifecycle"})
+        if report["status"] == "coordinated":
+            state = "paused (coordinated store)"
+        elif report["status"] in ("applied", "current"):
+            counts = [report[k] for k in ("outer", "inner", "summaries", "deleted")]
+            if not all(type(n) is int and n >= 0 for n in counts):
+                raise ValueError
+            outer, inner, summaries, deleted = counts
+            state = (f"{day} UTC: to outer {outer}, to inner {inner}, "
+                     f"weekly summaries {summaries}, expired removed {deleted}")
+            if report["status"] == "applied" and any(counts):
+                ui.write(f"Tree Ring · {layer} maintenance {state}.")
+        else:
+            raise ValueError
+        maintenance[root] = day, state
+    except (OSError, RuntimeError, KeyError, ValueError, TypeError):
+        # Maintenance cannot withdraw an independent successful recall receipt.
+        maintenance[root] = "", "deferred; retry on next turn"
+        ui.write(f"Tree Ring · {layer} maintenance deferred. Check CLI >=0.15.16 and store access.", error=True)
 
 
 @before("extensions.agent.turn")
@@ -200,6 +232,7 @@ async def start(call: Call) -> None:
                 active.pop(layer, None)
                 continue
             if active.get(layer) == root:
+                await maintain(layer, root)
                 continue
             result = await hook(root, {"type": "SessionStart"})
             proof = result.get("receipt")
@@ -210,6 +243,7 @@ async def start(call: Call) -> None:
                 raise RuntimeError("Tree Ring returned no active A0 Lite receipt.")
             agent.attach({"type": "text", "text": brief(layer, result)})
             active[layer] = root
+            await maintain(layer, root)
             location = "private" if private(root) else "checkout"
             ui.write(f"Tree Ring · {layer} ({location}): {proof['result_count']} visible memories at startup.")
         except (OSError, RuntimeError) as error:
@@ -290,10 +324,10 @@ def register(call: Call) -> None:
     if "Project" not in active:
         return
     call.result["tree_ring_capture"] = tools.Tool(
-        "tree_ring_capture", "Save a safe project fact only. Slots 1–3 per turn; reuse a slot only for a retry.",
+        "tree_ring_capture", "Save a safe project fact. Use temporary only for explicitly short-lived notes (7 days). Slots 1–3; retry only.",
         {"type": "object", "properties": {
             "summary": {"type": "string", "maxLength": 512},
-            "event_type": {"type": "string", "enum": ["decision", "preference", "lesson", "warning", "correction", "seed"]},
+            "event_type": {"type": "string", "enum": ["decision", "preference", "lesson", "warning", "correction", "seed", "temporary"]},
             "slot": {"type": "integer", "enum": [1, 2, 3]},
         }, "required": ["summary", "event_type", "slot"], "additionalProperties": False}, capture,
     )
@@ -310,10 +344,13 @@ async def status(layer: str) -> str:
     report = await run(root, "doctor")
     item = next((i for i in report.get("integrations", []) if i["id"] == "a0lite"), None)
     if not item:
-        raise RuntimeError("Check tree-ring doctor and CLI >=0.15.15.")
+        raise RuntimeError("Check tree-ring doctor and CLI >=0.15.16.")
     chat_state = "delivered" if active.get(layer) == root else "not delivered"
     count = item.get("last_recall_result_count", "none")
-    return f"{item['state']} ({location}); last recall: {count}; this chat: {chat_state}"
+    lifecycle = maintenance.get(root, ("", "pending first active turn"))[1]
+    if config.readonly or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
+        lifecycle = "off"
+    return f"{item['state']} ({location}); last recall: {count}; this chat: {chat_state}; maintenance: {lifecycle}"
 
 
 @command("tree-ring", "Global preferences and project memory", options=OPTIONS)
