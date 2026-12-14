@@ -1,61 +1,52 @@
-# Rebuild the Tree Ring runtime
+# Rebuild Tree Ring for A0 Lite
 
-The plugin includes a native CLI for Apple Silicon macOS. `bin/SHA256SUMS`
-records its digest. No provider packages or changes to A0 Lite are needed.
-
-The Rust changes in `a0lite.patch` are relative to the public
-[Tree Ring Memory v0.15.14 commit](https://github.com/TerminallyLazy/Tree-Ring-Memory/tree/e1811b4093456e8db09df31e78390e8189046d44).
-The patched build identifies itself as `0.15.16`. This is a plugin build,
-not a claim that a separate upstream CLI release has been published. The
-patch includes the adapter, shared lifecycle engine, validated event dispatch and acceptance tests.
+The Apple Silicon CLI in `bin/darwin-arm64/tree-ring` is built from
+[Tree Ring Memory v0.15.17](https://github.com/TerminallyLazy/Tree-Ring-Memory/tree/v0.15.17).
+Its SHA-256 digest is in `bin/SHA256SUMS`. The source release includes the
+A0 Lite adapter, the lifecycle planner and the local embedding code. The
+plugin uses that source directly.
 
 ## Build for this machine
 
-Start in the root of a clone of this plugin. Use a **new** checkout of
-Tree Ring Memory, not an existing workspace containing local changes. You
-need Git, stable Rust/Cargo, a C compiler and Python 3. The build uses the
-locked Cargo dependencies and creates no project memory or host configuration.
+Start in the root of this plugin. Use stable Rust, Cargo, Python 3 and a C
+compiler. macOS also needs the Apple command line tools and SDK. Build on the
+target OS and CPU. Toolchains can produce different executable hashes.
 
 ```sh
 set -eu
 plugin=$PWD
 work=$(mktemp -d)
-git clone --quiet --depth 1 --branch v0.15.14 \
+git clone --quiet --depth 1 --branch v0.15.17 \
   https://github.com/TerminallyLazy/Tree-Ring-Memory.git "$work/source"
 cd "$work/source"
-test "$(git rev-parse HEAD)" = e1811b4093456e8db09df31e78390e8189046d44
-git apply --check "$plugin/runtime/a0lite.patch"
-git apply "$plugin/runtime/a0lite.patch"
-cp "$plugin/plugin.json" .
-mkdir -p extensions
-cp "$plugin/extensions/tree_ring.py" extensions/
-cp "$plugin/skills/tree-ring-memory/SKILL.md" skills/tree-ring-memory/
-cp "$plugin/README.md" docs/integrations/a0lite.md
-cp "$plugin/runtime/package-a0lite.py" scripts/
+test "$(git rev-parse HEAD)" = d2e18b54a9093f6d72185576a946221413301089
+cmp "$plugin/plugin.json" plugin.json
+cmp "$plugin/extensions/tree_ring.py" extensions/tree_ring.py
+cmp "$plugin/skills/tree-ring-memory/SKILL.md" skills/tree-ring-memory/SKILL.md
+cmp "$plugin/README.md" docs/integrations/a0lite.md
+cmp "$plugin/runtime/package-a0lite.py" scripts/package-a0lite.py
+cmp "$plugin/scripts/probe-a0lite.py" scripts/probe-a0lite.py
 cargo test --workspace --locked
 python3 scripts/package-a0lite.py
 (cd dist && shasum -a 256 -c *.zip.sha256)
 ```
 
-The resulting offline ZIP is in `$work/source/dist` and the executable is
-`$work/source/target/a0lite/release/tree-ring`. Install the ZIP using the
-[plugin instructions](../README.md). Private global and per-project stores
-require a matching bundled CLI. A trusted checkout with an explicit binding
-can also use `.tree-ring/bin/tree-ring` when no bundled runtime is available.
-Build on the target OS and CPU. Independent compilers and linkers can produce
-different executable hashes.
+The offline ZIP is in `$work/source/dist` and the executable is in
+`$work/source/target/a0lite/release`. Follow the [installation instructions](../README.md).
+The private stores require the bundled CLI. Only a trusted checkout with an
+explicit binding may fall back to another local CLI.
 
 ## Test with A0 Lite
 
-From the build checkout, where `app` points at your installation or checkout:
+Run the host probe in the build checkout. Set `app` to the installed host.
 
 ```sh
 app="$HOME/.a0lite/app"
-"$app/.venv/bin/python" -IB "$plugin/scripts/probe-a0lite.py" \
+env -u A0LITE_SESSION "$app/.venv/bin/python" -IB "$plugin/scripts/probe-a0lite.py" \
   "$app/a0lite" dist/tree-ring-memory-a0lite-*.zip
 ```
 
-The probe unpacks the ZIP in an isolated home and runs real A0 Lite turns
-with scripted model replies. It checks global preferences, private project
-memory, checkout opt-in, startup receipts, trust, cross-chat recall, correction,
-isolation, daily lifecycle and disablement. No live provider is used.
+The probe unpacks the ZIP under a temporary home, uses the real A0 Lite turn
+loop and supplies scripted model replies. It checks private and checkout
+stores, isolation, trust, correction, startup receipts, pruning, source
+preservation, expiry and plugin disablement. No provider credentials are used.
