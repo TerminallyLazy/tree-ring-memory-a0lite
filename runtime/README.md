@@ -1,7 +1,7 @@
 # Rebuild Tree Ring for A0 Lite
 
 The Apple Silicon CLI in `bin/darwin-arm64/tree-ring` is built from
-[Tree Ring Memory v0.15.17](https://github.com/TerminallyLazy/Tree-Ring-Memory/tree/v0.15.17).
+[Tree Ring Memory v0.15.18](https://github.com/TerminallyLazy/Tree-Ring-Memory/tree/v0.15.18).
 Its SHA-256 digest is in `bin/SHA256SUMS`. The source release includes the
 A0 Lite adapter, the lifecycle planner and the local embedding code. The
 plugin uses that source directly.
@@ -16,10 +16,10 @@ target OS and CPU. Toolchains can produce different executable hashes.
 set -eu
 plugin=$PWD
 work=$(mktemp -d)
-git clone --quiet --depth 1 --branch v0.15.17 \
+git clone --quiet --depth 1 --branch v0.15.18 \
   https://github.com/TerminallyLazy/Tree-Ring-Memory.git "$work/source"
 cd "$work/source"
-test "$(git rev-parse HEAD)" = d2e18b54a9093f6d72185576a946221413301089
+test "$(git rev-parse HEAD)" = ce54b040748427509064b8a03e4b2533999cfe6d
 cmp "$plugin/plugin.json" plugin.json
 cmp "$plugin/extensions/tree_ring.py" extensions/tree_ring.py
 cmp "$plugin/skills/tree-ring-memory/SKILL.md" skills/tree-ring-memory/SKILL.md
